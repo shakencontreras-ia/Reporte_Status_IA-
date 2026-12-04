@@ -1,0 +1,64 @@
+[project]
+name = "goes-rd-dashboard"
+version = "0.1.0"
+description = "Tablero ejecutivo de avance de I+D (GOES) a partir de pull requests de GitHub, con asistente Grok"
+readme = "README.md"
+authors = [
+    { name = "Carlos Jiménez", email = "carlos.jimenez@goes.gob.sv" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.29.0",
+    "openai>=3.63.0",
+    "pandas>=3.1.2",
+    "plotly>=7.2.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "pyyaml>=6.0.4",
+    "streamlit>=1.68.0",
+    "tabulate>=0.10.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.17,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pandas-stubs>=3.1.2.261202",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261122",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "RUF", "PT", "PL", "N", "PD", "DTZ", "RET", "TC"]
+ignore = [
+    "PLR0913",  # funciones de página con varios kwargs explícitos
+    "PLR2004",  # umbrales legibles en línea (48 h, 100 %)
+    "RUF001",   # textos en español con caracteres tipográficos
+    "TC001", "TC002", "TC003",  # anotaciones evaluadas en tiempo de ejecución por pydantic/dataclasses
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PLR2004", "PLR0917"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["goes_rd_dashboard"]
+mypy_path = "src"
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["plotly.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
