@@ -1,0 +1,45 @@
+# Qué mide el tablero y cómo interpreta las convenciones del equipo.
+# Los secretos (GITHUB_TOKEN, XAI_API_KEY) van en .env, nunca aquí.
+
+# Copia este archivo a config/dashboard.yml (no se versiona) y pon los repos reales.
+repositories:
+  - mi-organizacion/mi-repo
+
+lookback_days: 180     # historia que se descarga; los filtros trabajan dentro de ella
+stale_after_days: 7    # un PR abierto más tiempo que esto se marca como estancado
+
+# Rama destino (patrones glob) → ambiente. Lo demás es "rama de trabajo"
+# (PRs apilados sobre otra rama de funcionalidad).
+environments:
+  production: [main, master, prod, production]
+  qa: [qa, staging, "release/*"]
+  development: [dev, develop, development]
+
+# Prefijo de rama (feat/…) o tipo de título convencional (feat: …) → tipo de cambio.
+change_type_prefixes:
+  feature: [feat, feature]
+  fix: [fix, hotfix, bugfix]
+  refactor: [refactor, perf]
+  docs: [docs, doc]
+  test: [test, tests]
+  chore: [chore, style]
+  infra: [ci, build, devops, infra]
+  dependencies: [dependabot, deps, renovate]
+
+# Etiquetas de GitHub que mandan sobre el prefijo.
+change_type_labels:
+  fix: [bug]
+  feature: [enhancement]
+  docs: [documentation]
+  dependencies: [dependencies]
+
+# Ramas creadas por agentes de código (p. ej. cursor/…): se marcan como "asistido por IA".
+ai_branch_prefixes: [cursor, claude, codex, copilot, devin]
+
+# Logins (patrones glob) de bots y escáneres: no cuentan como autores ni como revisores.
+bot_logins: [dependabot, github-actions, renovate, "wiz-*", "copilot*", "*-bot"]
+
+# login de GitHub → nombre visible. Quien no esté aquí aparece con su nombre de perfil
+# de GitHub (o su login si no tiene). Completar con el equipo.
+people:
+  octocat: Mona Octocat

@@ -1,0 +1,179 @@
+"""Asistente Grok (xAI) para preguntas del Product Manager sobre el tablero.
+
+xAI expone una API compatible con el SDK de OpenAI en `https://api.x.ai/v1`.
+A Grok solo se envía un resumen agregado (KPIs, tablas y títulos de PR), nunca código.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
+
+import pandas as pd
+from openai import OpenAI
+from openai.types.chat import (
+    ChatCompletionAssistantMessageParam,
+    ChatCompletionMessageParam,
+    ChatCompletionUserMessageParam,
+)
+
+from goes_rd_dashboard.domain import ChangeType, Environment, PRState
+from goes_rd_dashboard.metrics import (
+    Dataset,
+    DeliveryKpis,
+    Period,
+    change_mix,
+    flow_by_environment,
+    open_pull_requests,
+    repository_summary,
+    team_scorecard,
+)
+
+SYSTEM_PROMPT = """\
+Eres el analista de entrega del equipo de Investigación y Desarrollo del Gobierno de
+El Salvador. Respondes a un Product Manager, en español, de forma breve y ejecutiva.
+
+Reglas:
+- Usa solo los datos del CONTEXTO. Si algo no está ahí, dilo; no inventes cifras.
+- Cita números concretos y el periodo al que corresponden.
+- Las métricas individuales describen flujo de trabajo, no desempeño: no hagas rankings
+  de personas ni juicios sobre su rendimiento. Señala riesgos (PRs estancados, falta de
+  revisión, carga concentrada) y sugiere la siguiente conversación a tener.
+- Formato: viñetas cortas; como máximo una tabla si aporta.
+"""
+
+EXECUTIVE_SUMMARY_PROMPT = (
+    "Escribe el resumen ejecutivo del periodo en 5 viñetas: qué se entregó a producción, "
+    "cómo va el ritmo frente al periodo anterior, dónde hay riesgo y qué decisión "
+    "o conversación recomiendas esta semana."
+)
+
+Role = Literal["user", "assistant"]
+
+
+@dataclass(frozen=True, slots=True)
+class ChatTurn:
+    role: Role
+    content: str
+
+    def as_message(self) -> ChatCompletionMessageParam:
+        if self.role == "user":
+            return ChatCompletionUserMessageParam(role="user", content=self.content)
+        return ChatCompletionAssistantMessageParam(role="assistant", content=self.content)
+
+
+class GrokAssistant:
+    def __init__(self, *, api_key: str, model: str, base_url: str) -> None:
+        self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=90.0, max_retries=2)
+        self.model = model
+
+    def stream(
+        self, question: str, *, context: str, history: Sequence[ChatTurn] = ()
+    ) -> Iterator[str]:
+        """Respuesta en fragmentos de texto, lista para `st.write_stream`."""
+        messages: list[ChatCompletionMessageParam] = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": f"CONTEXTO\n\n{context}"},
+            *(turn.as_message() for turn in history),
+            {"role": "user", "content": question},
+        ]
+        response = self._client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            temperature=0.2,
+            stream=True,
+        )
+        for chunk in response:
+            if chunk.choices and (text := chunk.choices[0].delta.content):
+                yield text
+
+
+# --------------------------------------------------------------------------- contexto
+
+
+_ENUM_COLUMNS: dict[str, type[Environment | ChangeType | PRState]] = {
+    "environment": Environment,
+    "change_type": ChangeType,
+    "state": PRState,
+}
+_HEADERS = {
+    "environment": "ambiente", "change_type": "tipo", "state": "estado",
+    "repository": "repositorio", "number": "PR", "title": "título", "person": "persona",
+    "merged": "integrados", "open": "abiertos", "production": "a_producción",
+    "median_cycle_hours": "ciclo_mediano_h", "contributors": "personas",
+    "reviews_given": "revisiones_dadas", "open_wip": "en_curso", "median_size": "líneas_mediana",
+    "fix_share": "fracción_correcciones", "ai_share": "fracción_con_agente_IA",
+    "active_weeks": "semanas_activas", "age_days": "días_abierto", "has_review": "revisado",
+}  # fmt: skip
+
+
+def _table(frame: pd.DataFrame, *, limit: int = 25) -> str:
+    """Tabla Markdown con etiquetas legibles (pandas guarda los enums como texto plano)."""
+    if frame.empty:
+        return "_(sin datos)_"
+    readable = frame.head(limit).copy()
+    for column, enum in _ENUM_COLUMNS.items():
+        if column in readable.columns:
+            readable[column] = [enum(value).label for value in readable[column]]
+    return readable.rename(columns=_HEADERS).to_markdown(index=False, floatfmt=".1f")
+
+
+def _hours_as_days(hours: float | None) -> str:
+    return "s/d" if hours is None else f"{hours / 24:.1f} días"
+
+
+def _percent(share: float | None) -> str:
+    return "s/d" if share is None else f"{share:.0%}"
+
+
+def build_context(
+    dataset: Dataset,
+    kpis: DeliveryKpis,
+    period: Period,
+    *,
+    now: datetime,
+    max_titles: int = 30,
+) -> str:
+    """Resumen en Markdown con todo lo que el asistente puede usar para responder."""
+    prs = dataset.pull_requests
+    production = prs[
+        period.mask(prs["merged_at"]) & prs["environment"].eq(Environment.PRODUCTION)
+    ].sort_values("merged_at", ascending=False)
+    open_prs = open_pull_requests(dataset, now=now)
+
+    sections = [
+        f"Periodo: {period.start:%Y-%m-%d} a {period.end:%Y-%m-%d} ({period.days} días). "
+        f"Fecha de corte: {now:%Y-%m-%d}.",
+        "## KPIs (actual vs periodo anterior)",
+        f"- PRs integrados (sin bots ni promociones): {kpis.merged.current:.0f} "
+        f"vs {kpis.merged.previous:.0f}",
+        f"- Integraciones a producción: {kpis.production_merges.current:.0f} "
+        f"vs {kpis.production_merges.previous:.0f}",
+        f"- Tiempo de ciclo mediano: {_hours_as_days(kpis.median_cycle_hours.current)} "
+        f"vs {_hours_as_days(kpis.median_cycle_hours.previous)}",
+        "- Tiempo a primera revisión mediano: "
+        f"{_hours_as_days(kpis.median_first_review_hours.current)}",
+        "- PRs integrados con revisión de otra persona: "
+        f"{_percent(kpis.peer_review_share.current)} "
+        f"vs {_percent(kpis.peer_review_share.previous)}",
+        f"- PRs abiertos hoy: {kpis.open_now} (estancados: {kpis.stale_now})",
+        f"- Personas con PRs integrados: {kpis.contributors}",
+        "## Flujo por ambiente",
+        _table(flow_by_environment(dataset, period)),
+        "## Tipo de cambio integrado",
+        _table(change_mix(dataset, period)),
+        "## Repositorios",
+        _table(repository_summary(dataset, period, now=now).drop(columns="last_merge")),
+        "## Equipo (contexto de flujo, no evaluación)",
+        _table(team_scorecard(dataset, period, now=now).drop(columns="weeks_in_period")),
+        "## Integrado a producción (más reciente primero)",
+        _table(production[["repository", "number", "title", "person"]], limit=max_titles),
+        "## PRs abiertos más antiguos",
+        _table(
+            open_prs[["repository", "number", "title", "person", "age_days", "has_review"]],
+            limit=max_titles,
+        ),
+    ]
+    return "\n\n".join(sections)
