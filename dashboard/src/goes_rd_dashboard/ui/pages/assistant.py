@@ -5,6 +5,7 @@ from __future__ import annotations
 import openai
 import streamlit as st
 
+from goes_rd_dashboard import status_ia
 from goes_rd_dashboard.grok import EXECUTIVE_SUMMARY_PROMPT, ChatTurn, GrokAssistant, build_context
 from goes_rd_dashboard.ui.components import note, page_header
 from goes_rd_dashboard.ui.context import DashboardContext
@@ -15,6 +16,7 @@ _SUGGESTIONS = (
     "¿Dónde se está atascando el flujo?",
     "¿Qué PRs debería destrabar esta semana?",
     "¿Cómo va el ritmo frente al periodo anterior?",
+    "Según el Status IA, ¿qué está bloqueado y quién tiene capacidad?",
 )
 
 
@@ -28,7 +30,11 @@ def _assistant(ctx: DashboardContext) -> GrokAssistant:
 
 
 def _context(ctx: DashboardContext) -> str:
-    return build_context(ctx.dataset, ctx.indicators, ctx.period, now=ctx.now)
+    context = build_context(ctx.dataset, ctx.indicators, ctx.period, now=ctx.now)
+    status = status_ia.cargar()
+    if status:  # status.md del portafolio (página Status IA)
+        context += "\n\n# Status IA — equipo Producto IA (status.md del portafolio)\n\n" + status
+    return context
 
 
 def _stream_safely(assistant: GrokAssistant, question: str, **kwargs: object) -> str | None:
@@ -62,7 +68,7 @@ def render(ctx: DashboardContext) -> None:
     context = _context(ctx)
     note(
         "Grok recibe solo un resumen agregado del tablero (cifras, nombres de repositorios y "
-        "personas, títulos de PR). No recibe código."
+        "personas, títulos de PR) y, si está cargado, el status.md de Status IA. No recibe código."
     )
     with st.expander("Ver exactamente lo que se envía"):
         st.markdown(context)

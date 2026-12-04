@@ -15,6 +15,8 @@ from goes_rd_dashboard.ui.pages import (
     indicators,
     overview,
     repositories,
+    roadmap,
+    status_ia,
     team,
 )
 from goes_rd_dashboard.ui.theme import CSS, register_plotly_template
@@ -25,6 +27,8 @@ _PAGES: tuple[tuple[str, str, str, Callable[[DashboardContext], None]], ...] = (
     ("Entregas", "entregas", ":material/rocket_launch:", delivery.render),
     ("Repositorios", "repositorios", ":material/folder_code:", repositories.render),
     ("Equipo", "equipo", ":material/groups:", team.render),
+    ("Status IA", "status-ia", ":material/fact_check:", status_ia.render),
+    ("Roadmap", "roadmap", ":material/view_timeline:", roadmap.render),
     ("Asistente", "asistente", ":material/forum:", assistant.render),
 )
 
