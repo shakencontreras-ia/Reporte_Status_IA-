@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import streamlit as st
 
+from goes_rd_dashboard.analytics.delivery import change_mix, recent_tags
 from goes_rd_dashboard.domain import PIPELINE_ORDER, Environment, PRState
-from goes_rd_dashboard.metrics import change_mix, repository_summary
 from goes_rd_dashboard.ui import charts
 from goes_rd_dashboard.ui.components import chart, empty_state, page_header, section
 from goes_rd_dashboard.ui.context import DashboardContext
@@ -27,36 +27,24 @@ def render(ctx: DashboardContext) -> None:
         else:
             chart(charts.change_mix_chart(mix), key="delivery-mix")
     with repos_column:
-        section("Por repositorio")
-        summary = repository_summary(ctx.dataset, ctx.period, now=ctx.now)
-        st.dataframe(
-            summary.assign(
-                repository=summary["repository"].str.split("/").str[-1],
-                median_cycle_days=summary["median_cycle_hours"] / 24,
-            ),
-            column_order=[
-                "repository",
-                "merged",
-                "production",
-                "open",
-                "median_cycle_days",
-                "contributors",
-                "last_merge",
-            ],
-            column_config={
-                "repository": "Repositorio",
-                "merged": st.column_config.ProgressColumn(
-                    "Integrados", format="%d", max_value=int(summary["merged"].max() or 1)
-                ),
-                "production": st.column_config.NumberColumn("A producción"),
-                "open": st.column_config.NumberColumn("Abiertos"),
-                "median_cycle_days": st.column_config.NumberColumn("Ciclo (días)", format="%.1f"),
-                "contributors": st.column_config.NumberColumn("Personas"),
-                "last_merge": st.column_config.DatetimeColumn("Última integración", format="D MMM"),
-            },
-            hide_index=True,
-            width="stretch",
-        )
+        section("Versiones etiquetadas", "Tags creados en el periodo.")
+        tags = recent_tags(ctx.dataset, ctx.period)
+        if tags.empty:
+            empty_state(
+                "Ningún repo creó tags en el periodo. Si el equipo etiquetara cada liberación, "
+                "aquí se vería la frecuencia real de despliegue."
+            )
+        else:
+            st.dataframe(
+                tags.assign(repository=tags["repository"].str.split("/").str[-1]),
+                column_config={
+                    "repository": "Repositorio",
+                    "name": "Versión",
+                    "date": st.column_config.DatetimeColumn("Fecha", format="D MMM YYYY"),
+                },
+                hide_index=True,
+                width="stretch",
+            )
 
     section("Pull requests")
     environment_options = list(reversed(PIPELINE_ORDER))

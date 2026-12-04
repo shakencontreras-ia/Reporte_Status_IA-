@@ -6,11 +6,12 @@ Los secretos (tokens) nunca van en el YAML versionado; el YAML describe *qué* s
 from __future__ import annotations
 
 import re
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from goes_rd_dashboard.domain import ChangeType
@@ -34,20 +35,51 @@ class EnvironmentRules(BaseModel):
         return self.production + self.qa + self.development
 
 
+class TeamMember(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    logins: tuple[str, ...] = ()
+    role: str | None = None
+
+
+class KpiTarget(BaseModel):
+    """Umbrales del semáforo. Con `higher_is_better` el KPI lo define; aquí solo los cortes."""
+
+    model_config = ConfigDict(frozen=True)
+
+    good: float
+    warning: float
+
+
 class DashboardConfig(BaseModel):
     """Qué repos se observan y cómo se interpretan sus ramas, etiquetas y autores."""
 
     model_config = ConfigDict(frozen=True)
 
-    repositories: tuple[str, ...] = Field(min_length=1)
+    # Fuentes: todos los repos (no archivados) de estos dueños -organizaciones o cuentas-
+    # con actividad en la ventana, más los repos listados explícitamente.
+    owners: tuple[str, ...] = ()
+    repositories: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+    include_forks: bool = False
+
     lookback_days: int = Field(default=180, ge=14, le=730)
+    ci_lookback_days: int = Field(default=90, ge=7, le=400)
     stale_after_days: int = Field(default=7, ge=1)
+    large_pr_lines: int = Field(default=400, ge=50)
+    # Solo los tags con forma de versión cuentan como liberaciones (no los de respaldo).
+    release_tag_pattern: str = r"(^|[-/_])v?\d+\.\d+(\.\d+)?"
+
     environments: EnvironmentRules = EnvironmentRules()
+    environment_overrides: dict[str, EnvironmentRules] = Field(default_factory=dict)
     change_type_prefixes: dict[ChangeType, tuple[str, ...]] = Field(default_factory=dict)
     change_type_labels: dict[ChangeType, tuple[str, ...]] = Field(default_factory=dict)
     ai_branch_prefixes: tuple[str, ...] = ()
     bot_logins: tuple[str, ...] = ()
     people: dict[str, str] = Field(default_factory=dict)
+    team: tuple[TeamMember, ...] = ()
+    targets: dict[str, KpiTarget] = Field(default_factory=dict)
 
     @field_validator("repositories")
     @classmethod
@@ -56,6 +88,28 @@ class DashboardConfig(BaseModel):
         if invalid:
             raise ValueError(f"Usa el formato 'organización/repo': {invalid}")
         return repositories
+
+    @model_validator(mode="after")
+    def _require_a_source(self) -> Self:
+        if not self.owners and not self.repositories:
+            raise ValueError("Define al menos `owners` o `repositories`")
+        return self
+
+    @property
+    def display_names(self) -> dict[str, str]:
+        """login → nombre: primero el roster del equipo, luego `people`."""
+        names = {login: member.name for member in self.team for login in member.logins}
+        return {**names, **self.people}
+
+    @property
+    def team_logins(self) -> frozenset[str]:
+        return frozenset(login.lower() for member in self.team for login in member.logins)
+
+    def is_excluded(self, repository: str) -> bool:
+        return any(fnmatchcase(repository.lower(), pattern.lower()) for pattern in self.exclude)
+
+    def environment_rules(self, repository: str) -> EnvironmentRules:
+        return self.environment_overrides.get(repository, self.environments)
 
     @classmethod
     def from_yaml(cls, path: Path) -> Self:
@@ -77,6 +131,7 @@ class Settings(BaseSettings):
     grok_model: str = "grok-4.3"
     grok_base_url: str = "https://api.x.ai/v1"
     dashboard_config: Path = PROJECT_ROOT / "config" / "dashboard.yml"
+    cache_dir: Path = PROJECT_ROOT / ".cache"
     demo_mode: bool = False
 
     @property

@@ -32,11 +32,15 @@ class Classification:
     person: str
     is_bot: bool
     is_ai_assisted: bool
+    is_team_member: bool
 
 
 class PullRequestClassifier:
     def __init__(self, config: DashboardConfig) -> None:
         self._config = config
+        self._names = config.display_names
+        self._release_tag = re.compile(config.release_tag_pattern)
+        self._team = config.team_logins
         self._prefix_to_type = {
             prefix.lower(): change_type
             for change_type, prefixes in config.change_type_prefixes.items()
@@ -50,15 +54,16 @@ class PullRequestClassifier:
 
     def classify(self, pr: PullRequest) -> Classification:
         return Classification(
-            environment=self.environment(pr.base_ref),
+            environment=self.environment(pr.base_ref, pr.repository),
             change_type=self.change_type(pr),
             person=self.person(pr),
             is_bot=self.is_bot(pr),
             is_ai_assisted=_branch_prefix(pr.head_ref) in self._config.ai_branch_prefixes,
+            is_team_member=self.is_team_member(pr.author),
         )
 
-    def environment(self, base_ref: str) -> Environment:
-        rules = self._config.environments
+    def environment(self, base_ref: str, repository: str = "") -> Environment:
+        rules = self._config.environment_rules(repository)
         if _matches_any(base_ref, rules.production):
             return Environment.PRODUCTION
         if _matches_any(base_ref, rules.qa):
@@ -83,11 +88,22 @@ class PullRequestClassifier:
         return ChangeType.OTHER
 
     def person(self, pr: PullRequest) -> str:
-        return self._config.people.get(pr.author) or pr.author_name or pr.author
+        return self._names.get(pr.author) or pr.author_name or pr.author
 
     def person_for_login(self, login: str) -> str:
         """Para revisores, de quienes GitHub solo da el login."""
-        return self._config.people.get(login, login)
+        return self._names.get(login, login)
+
+    def is_release_tag(self, name: str) -> bool:
+        return self._release_tag.search(name) is not None
+
+    @property
+    def team_size(self) -> int:
+        return len(self._config.team)
+
+    def is_team_member(self, login: str) -> bool:
+        """Sin roster configurado, todos cuentan como equipo."""
+        return not self._team or login.lower() in self._team
 
     def is_bot(self, pr: PullRequest) -> bool:
         return pr.author_is_bot or self.is_bot_login(pr.author)
@@ -99,5 +115,5 @@ class PullRequestClassifier:
 
     def _is_promotion(self, pr: PullRequest) -> bool:
         """`dev -> qa` o `qa -> main`: mueve trabajo ya hecho, no es trabajo nuevo."""
-        patterns = self._config.environments.all_patterns
+        patterns = self._config.environment_rules(pr.repository).all_patterns
         return _matches_any(pr.head_ref, patterns) and _matches_any(pr.base_ref, patterns)

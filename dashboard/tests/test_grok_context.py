@@ -1,27 +1,28 @@
 from __future__ import annotations
 
-from datetime import timedelta
-
+from goes_rd_dashboard.analytics import Period, build_dataset, evaluate
 from goes_rd_dashboard.classify import PullRequestClassifier
-from goes_rd_dashboard.demo import generate_demo_pull_requests
+from goes_rd_dashboard.demo import generate_demo_snapshot
 from goes_rd_dashboard.grok import ChatTurn, build_context
-from goes_rd_dashboard.metrics import Period, build_dataset, delivery_kpis
+from goes_rd_dashboard.settings import DashboardConfig
 
 from .conftest import NOW
 
 
-def test_context_is_aggregated_and_complete(classifier: PullRequestClassifier) -> None:
-    dataset = build_dataset(generate_demo_pull_requests(now=NOW, days=90), classifier)
-    period = Period(NOW - timedelta(days=30), NOW)
-    kpis = delivery_kpis(dataset, period, now=NOW, stale_after_days=7)
+def test_context_is_aggregated_and_complete(
+    classifier: PullRequestClassifier, config: DashboardConfig
+) -> None:
+    dataset = build_dataset(generate_demo_snapshot(now=NOW, days=90), classifier)
+    period = Period.last_days(30, now=NOW)
 
-    context = build_context(dataset, kpis, period, now=NOW)
+    context = build_context(dataset, evaluate(dataset, period, config), period, now=NOW)
 
-    for heading in ("## KPIs", "## Flujo por ambiente", "## Equipo", "## PRs abiertos"):
+    for heading in ("## Indicadores", "## Flujo por ambiente", "## Repositorios", "## Equipo"):
         assert heading in context
+    assert "Revisión por pares" in context
     assert "| Producción" in context  # etiquetas legibles, no valores internos
     assert "| production" not in context
-    assert len(context) < 40_000  # cabe holgado en la ventana del modelo
+    assert len(context) < 60_000  # cabe holgado en la ventana del modelo
 
 
 def test_chat_turn_as_message() -> None:

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import streamlit as st
 
+from goes_rd_dashboard.analytics import open_pull_requests
+from goes_rd_dashboard.analytics.team import activity_matrix, roster_coverage, team_scorecard
 from goes_rd_dashboard.domain import PRState
-from goes_rd_dashboard.metrics import activity_matrix, open_pull_requests, team_scorecard
 from goes_rd_dashboard.ui import charts
 from goes_rd_dashboard.ui.components import (
     chart,
@@ -26,9 +27,37 @@ _READING_GUIDE = (
 )
 
 
+def _coverage(ctx: DashboardContext) -> None:
+    coverage = roster_coverage(ctx.dataset, ctx.period, ctx.config.team)
+    hidden = coverage[~coverage["is_visible"]]
+    section(
+        "Cobertura del equipo",
+        f"{int(coverage['is_visible'].sum())} de {len(coverage)} personas del roster con "
+        "actividad visible en GitHub en el periodo.",
+    )
+    if hidden.empty:
+        return
+    reasons = [
+        f"<b>{row.person}</b> — "
+        + (
+            "sin login de GitHub en la configuración"
+            if not row.has_login
+            else "sin PRs ni revisiones en los repos visibles"
+        )
+        for row in hidden.itertuples()
+    ]
+    note(
+        "No aparecen: " + "; ".join(reasons) + ". Puede ser trabajo fuera de PRs, en repos "
+        "que el token no ve o en otra herramienta. Es un punto ciego a aclarar, no un juicio."
+    )
+
+
 def render(ctx: DashboardContext) -> None:
     page_header("Equipo", f"Últimos {ctx.period.days} días")
     note(_READING_GUIDE)
+
+    if ctx.config.team:
+        _coverage(ctx)
 
     card = team_scorecard(ctx.dataset, ctx.period, now=ctx.now)
     if card.empty:
@@ -41,24 +70,29 @@ def render(ctx: DashboardContext) -> None:
             median_cycle_days=card["median_cycle_hours"] / 24,
             fix_share=card["fix_share"] * 100,
             ai_share=card["ai_share"] * 100,
-            weeks=card["active_weeks"].astype(str) + " / " + card["weeks_in_period"].astype(str),
+            reviewed_share=card["reviewed_share"] * 100,
         ),
         column_order=[
             "person",
+            "weekly",
             "merged",
-            "production",
+            "repositories",
             "reviews_given",
+            "reviewed_share",
             "open_wip",
             "median_cycle_days",
             "median_size",
             "fix_share",
             "ai_share",
-            "weeks",
         ],
         column_config={
             "person": st.column_config.TextColumn("Persona", pinned=True),
             "merged": st.column_config.NumberColumn("Integrados", help="PRs propios integrados."),
-            "production": st.column_config.NumberColumn("A producción"),
+            "weekly": st.column_config.BarChartColumn("Por semana"),
+            "repositories": st.column_config.NumberColumn("Repos"),
+            "reviewed_share": st.column_config.NumberColumn(
+                "Sus PRs revisados", format="%.0f%%", help="% de sus PRs que otra persona revisó."
+            ),
             "reviews_given": st.column_config.NumberColumn(
                 "Revisiones dadas", help="PRs de otras personas que revisó."
             ),
@@ -71,7 +105,6 @@ def render(ctx: DashboardContext) -> None:
             "ai_share": st.column_config.NumberColumn(
                 "% con agente IA", format="%.0f%%", help="Ramas creadas por agentes (cursor/…)."
             ),
-            "weeks": st.column_config.TextColumn("Semanas activas"),
         },
         hide_index=True,
         width="stretch",

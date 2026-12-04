@@ -1,12 +1,21 @@
 # Qué mide el tablero y cómo interpreta las convenciones del equipo.
 # Los secretos (GITHUB_TOKEN, XAI_API_KEY) van en .env, nunca aquí.
 
-# Copia este archivo a config/dashboard.yml (no se versiona) y pon los repos reales.
-repositories:
-  - mi-organizacion/mi-repo
+# --- Fuentes -------------------------------------------------------------------------------
+# Todos los repos (no archivados) de estos dueños -organizaciones o cuentas de GitHub- con
+# push dentro de `lookback_days`. Los repos nuevos aparecen solos.
+owners:
+  - mi-organizacion
+# Repos sueltos de otros dueños (p. ej. una cuenta personal) que también son del equipo.
+repositories: []
+# Patrones glob a ignorar (plantillas, ejemplos, espejos).
+exclude: ["*/plantilla-*"]
 
-lookback_days: 180     # historia que se descarga; los filtros trabajan dentro de ella
-stale_after_days: 7    # un PR abierto más tiempo que esto se marca como estancado
+lookback_days: 180      # historia que se sincroniza
+ci_lookback_days: 90    # historia de GitHub Actions
+stale_after_days: 7     # un PR abierto más tiempo que esto está estancado
+large_pr_lines: 400     # umbral de "PR grande"
+# release_tag_pattern: regex de tags que cuentan como versión (por defecto v1.2, x-v2.0…)
 
 # Rama destino (patrones glob) → ambiente. Lo demás es "rama de trabajo"
 # (PRs apilados sobre otra rama de funcionalidad).
@@ -39,7 +48,20 @@ ai_branch_prefixes: [cursor, claude, codex, copilot, devin]
 # Logins (patrones glob) de bots y escáneres: no cuentan como autores ni como revisores.
 bot_logins: [dependabot, github-actions, renovate, "wiz-*", "copilot*", "*-bot"]
 
-# login de GitHub → nombre visible. Quien no esté aquí aparece con su nombre de perfil
-# de GitHub (o su login si no tiene). Completar con el equipo.
+# --- Equipo --------------------------------------------------------------------------------
+# Roster: activa el filtro "Solo equipo" y el KPI de cobertura (quién no aparece en GitHub).
+team:
+  - {name: Ana Rivas, logins: [ana-dev], role: Líder técnica}
+  - {name: Beto Mejía, logins: [beto-dev]}
+  - {name: Carla Duarte, logins: [carla-dev]}
+  - {name: Diego Funes, logins: [diego-dev]}
+  - {name: Elena Portillo, logins: [elena-dev]}
+  - {name: Fabio Rosales, logins: [], role: Sin cuenta de GitHub registrada}
+# Nombres para logins fuera del roster (colaboradores, otras áreas).
 people:
   octocat: Mona Octocat
+# --- Metas de los KPIs (opcional) ----------------------------------------------------------
+# Sobrescriben las metas por defecto. good/warning: cortes del semáforo.
+# targets:
+#   peer_review: {good: 80, warning: 50}
+#   cycle_p50: {good: 2, warning: 5}

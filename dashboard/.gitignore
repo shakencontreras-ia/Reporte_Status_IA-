@@ -16,3 +16,4 @@ wheels/
 .ruff_cache/
 .pytest_cache/
 config/dashboard.yml
+.cache/

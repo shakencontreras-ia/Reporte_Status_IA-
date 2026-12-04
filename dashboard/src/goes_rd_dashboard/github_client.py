@@ -1,25 +1,56 @@
-"""Lectura de pull requests vía la API GraphQL de GitHub (solo lectura)."""
+"""Lectura de GitHub (solo lectura): repos, pull requests, tags y ejecuciones de Actions."""
 
 from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any, Self
 
 import httpx
 
-from goes_rd_dashboard.domain import PRState, PullRequest, Review
+from goes_rd_dashboard.domain import (
+    PRState,
+    PullRequest,
+    ReleaseTag,
+    Repository,
+    Review,
+    WorkflowRun,
+)
 
 logger = logging.getLogger(__name__)
 
-GRAPHQL_URL = "https://api.github.com/graphql"
+API_URL = "https://api.github.com"
 _PAGE_SIZE = 50
 _RETRYABLE_STATUS = frozenset({502, 503, 504})
 _MAX_ATTEMPTS = 3
+_MAX_RUN_PAGES = 10  # 1 000 ejecuciones por repo y sincronización es más que suficiente
+_COUNTED_CONCLUSIONS = frozenset({"success", "failure", "timed_out", "startup_failure"})
+
+_REPOSITORY_FIELDS = """
+  nameWithOwner name url description isPrivate isArchived isFork pushedAt
+  owner { login }
+  defaultBranchRef { name }
+  primaryLanguage { name }
+"""
+
+_OWNER_REPOSITORIES_QUERY = f"""
+query OwnerRepositories($login: String!, $cursor: String) {{
+  repositoryOwner(login: $login) {{
+    repositories(first: 50, after: $cursor, orderBy: {{field: PUSHED_AT, direction: DESC}}) {{
+      pageInfo {{ hasNextPage endCursor }}
+      nodes {{ {_REPOSITORY_FIELDS} }}
+    }}
+  }}
+}}
+"""
+
+_REPOSITORY_QUERY = f"""
+query Repository($owner: String!, $name: String!) {{
+  repository(owner: $owner, name: $name) {{ {_REPOSITORY_FIELDS} }}
+}}
+"""
 
 _PULL_REQUESTS_QUERY = """
 query PullRequests($owner: String!, $name: String!, $cursor: String, $pageSize: Int!) {
@@ -40,19 +71,49 @@ query PullRequests($owner: String!, $name: String!, $cursor: String, $pageSize: 
 }
 """
 
+_TAGS_QUERY = """
+query Tags($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    refs(refPrefix: "refs/tags/", first: 50,
+         orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) {
+      nodes {
+        name
+        target {
+          ... on Commit { committedDate }
+          ... on Tag { tagger { date } target { ... on Commit { committedDate } } }
+        }
+      }
+    }
+  }
+}
+"""
+
 
 class GitHubError(RuntimeError):
     pass
 
 
-@dataclass(frozen=True, slots=True)
-class FetchResult:
-    pull_requests: tuple[PullRequest, ...]
-    failures: dict[str, str] = field(default_factory=dict)
-
-
 def _parse_datetime(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
+
+
+# --------------------------------------------------------------------------- parsers
+
+
+def parse_repository(node: dict[str, Any]) -> Repository:
+    return Repository(
+        name_with_owner=node["nameWithOwner"],
+        owner=node["owner"]["login"],
+        name=node["name"],
+        url=node["url"],
+        description=node.get("description") or None,
+        is_private=node["isPrivate"],
+        is_archived=node["isArchived"],
+        is_fork=node["isFork"],
+        pushed_at=_parse_datetime(node.get("pushedAt")),
+        default_branch=(node.get("defaultBranchRef") or {}).get("name"),
+        language=(node.get("primaryLanguage") or {}).get("name"),
+    )
 
 
 def parse_pull_request(repository: str, node: dict[str, Any]) -> PullRequest:
@@ -92,12 +153,49 @@ def parse_pull_request(repository: str, node: dict[str, Any]) -> PullRequest:
     )
 
 
+def parse_tag(repository: str, node: dict[str, Any]) -> ReleaseTag | None:
+    """Fecha del tag anotado (tagger) o, si es ligero, la del commit al que apunta."""
+    target = node.get("target") or {}
+    raw_date = (
+        target.get("committedDate")
+        or (target.get("tagger") or {}).get("date")
+        or (target.get("target") or {}).get("committedDate")
+    )
+    date = _parse_datetime(raw_date)
+    return ReleaseTag(repository, node["name"], date) if date else None
+
+
+def parse_workflow_run(repository: str, item: dict[str, Any]) -> WorkflowRun | None:
+    if item.get("conclusion") not in _COUNTED_CONCLUSIONS:
+        return None  # en curso, cancelada u omitida: no dice nada de la salud del código
+    created_at = _parse_datetime(item["created_at"])
+    assert created_at is not None
+    return WorkflowRun(
+        repository=repository,
+        run_id=item["id"],
+        workflow=item.get("name") or "?",
+        branch=item.get("head_branch"),
+        event=item.get("event") or "?",
+        conclusion=item["conclusion"],
+        created_at=created_at,
+        url=item["html_url"],
+    )
+
+
+# --------------------------------------------------------------------------- cliente
+
+
 class GitHubClient:
     """Cliente mínimo y seguro para hilos: un `httpx.Client` compartido."""
 
     def __init__(self, token: str, *, timeout: float = 30.0) -> None:
         self._http = httpx.Client(
-            headers={"Authorization": f"Bearer {token}", "User-Agent": "goes-rd-dashboard"},
+            base_url=API_URL,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "goes-rd-dashboard",
+            },
             timeout=timeout,
         )
 
@@ -107,27 +205,35 @@ class GitHubClient:
     def __exit__(self, *_: object) -> None:
         self._http.close()
 
-    def fetch_many(
-        self, repositories: Sequence[str], *, since: datetime, max_workers: int = 6
-    ) -> FetchResult:
-        """Descarga varios repos en paralelo. Un repo que falla no tumba el tablero."""
+    # -- repositorios --------------------------------------------------------------
 
-        def fetch_one(repository: str) -> tuple[str, list[PullRequest] | str]:
-            try:
-                return repository, list(self.iter_pull_requests(repository, since=since))
-            except (GitHubError, httpx.HTTPError) as error:
-                logger.warning("No se pudo leer %s: %s", repository, error)
-                return repository, str(error)
+    def iter_owner_repositories(
+        self, owner: str, *, pushed_since: datetime
+    ) -> Iterator[Repository]:
+        """Repos de una organización o cuenta con push desde `pushed_since`."""
+        cursor: str | None = None
+        while True:
+            data = self._graphql(_OWNER_REPOSITORIES_QUERY, {"login": owner, "cursor": cursor})
+            if data.get("repositoryOwner") is None:
+                raise GitHubError(f"{owner}: no existe o el token no lo ve")
+            connection = data["repositoryOwner"]["repositories"]
+            for node in connection["nodes"]:
+                repository = parse_repository(node)
+                if repository.pushed_at is not None and repository.pushed_at < pushed_since:
+                    return  # orden descendente por último push
+                yield repository
+            if not connection["pageInfo"]["hasNextPage"]:
+                return
+            cursor = connection["pageInfo"]["endCursor"]
 
-        pull_requests: list[PullRequest] = []
-        failures: dict[str, str] = {}
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            for repository, outcome in pool.map(fetch_one, repositories):
-                if isinstance(outcome, str):
-                    failures[repository] = outcome
-                else:
-                    pull_requests.extend(outcome)
-        return FetchResult(tuple(pull_requests), failures)
+    def get_repository(self, name_with_owner: str) -> Repository:
+        owner, name = name_with_owner.split("/", 1)
+        data = self._graphql(_REPOSITORY_QUERY, {"owner": owner, "name": name})
+        if data.get("repository") is None:
+            raise GitHubError(f"{name_with_owner}: no existe o el token no tiene acceso")
+        return parse_repository(data["repository"])
+
+    # -- actividad -------------------------------------------------------------------
 
     def iter_pull_requests(self, repository: str, *, since: datetime) -> Iterator[PullRequest]:
         """PRs actualizados desde `since`, del más reciente al más antiguo."""
@@ -135,34 +241,61 @@ class GitHubClient:
         cursor: str | None = None
         while True:
             variables = {"owner": owner, "name": name, "cursor": cursor, "pageSize": _PAGE_SIZE}
-            data = self._query(_PULL_REQUESTS_QUERY, variables)
+            data = self._graphql(_PULL_REQUESTS_QUERY, variables)
             if data.get("repository") is None:
                 raise GitHubError(f"{repository}: no existe o el token no tiene acceso")
             connection = data["repository"]["pullRequests"]
             for node in connection["nodes"]:
                 updated_at = _parse_datetime(node["updatedAt"])
                 if updated_at is not None and updated_at < since:
-                    return  # orden descendente: lo que sigue es aún más viejo
+                    return
                 yield parse_pull_request(repository, node)
             if not connection["pageInfo"]["hasNextPage"]:
                 return
             cursor = connection["pageInfo"]["endCursor"]
 
-    def _query(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def list_tags(self, repository: str) -> list[ReleaseTag]:
+        owner, name = repository.split("/", 1)
+        data = self._graphql(_TAGS_QUERY, {"owner": owner, "name": name})
+        nodes = ((data.get("repository") or {}).get("refs") or {}).get("nodes") or []
+        return [tag for node in nodes if (tag := parse_tag(repository, node))]
+
+    def iter_workflow_runs(self, repository: str, *, since: datetime) -> Iterator[WorkflowRun]:
+        """Ejecuciones de Actions creadas desde `since` (REST; GraphQL no las expone)."""
+        params: dict[str, str | int] = {"created": f">={since:%Y-%m-%d}", "per_page": 100}
+        for page in range(1, _MAX_RUN_PAGES + 1):
+            response = self._request(
+                "GET", f"/repos/{repository}/actions/runs", params={**params, "page": page}
+            )
+            if response.status_code in {403, 404}:
+                return  # Actions desactivado o sin permiso: no es un error del tablero
+            response.raise_for_status()
+            items = response.json().get("workflow_runs", [])
+            yield from (run for item in items if (run := parse_workflow_run(repository, item)))
+            if len(items) < 100:
+                return
+
+    # -- transporte ------------------------------------------------------------------
+
+    def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        response = self._request("POST", "/graphql", json={"query": query, "variables": variables})
+        if response.status_code == 401:
+            raise GitHubError("Token de GitHub inválido o expirado")
+        response.raise_for_status()
+        payload: dict[str, Any] = response.json()
+        data: dict[str, Any] = payload.get("data") or {}
+        if errors := payload.get("errors"):
+            messages = "; ".join(error.get("message", "?") for error in errors)
+            if not any(value is not None for value in data.values()):
+                raise GitHubError(messages)
+            logger.warning("Respuesta parcial de GitHub: %s", messages)
+        return data
+
+    def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         for attempt in range(1, _MAX_ATTEMPTS + 1):
-            response = self._http.post(GRAPHQL_URL, json={"query": query, "variables": variables})
+            response = self._http.request(method, url, **kwargs)
             if response.status_code in _RETRYABLE_STATUS and attempt < _MAX_ATTEMPTS:
                 time.sleep(2**attempt)
                 continue
-            if response.status_code == 401:
-                raise GitHubError("Token de GitHub inválido o expirado")
-            response.raise_for_status()
-            payload: dict[str, Any] = response.json()
-            data: dict[str, Any] = payload.get("data") or {}
-            if errors := payload.get("errors"):
-                messages = "; ".join(error.get("message", "?") for error in errors)
-                if data.get("repository") is None:
-                    raise GitHubError(messages)
-                logger.warning("Respuesta parcial de GitHub: %s", messages)
-            return data
-        raise GitHubError("GitHub no respondió tras varios intentos")
+            return response
+        raise GitHubError("GitHub no respondió tras varios intentos")  # pragma: no cover

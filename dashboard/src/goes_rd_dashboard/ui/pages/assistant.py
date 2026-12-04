@@ -6,13 +6,12 @@ import openai
 import streamlit as st
 
 from goes_rd_dashboard.grok import EXECUTIVE_SUMMARY_PROMPT, ChatTurn, GrokAssistant, build_context
-from goes_rd_dashboard.metrics import DeliveryKpis, delivery_kpis
 from goes_rd_dashboard.ui.components import note, page_header
 from goes_rd_dashboard.ui.context import DashboardContext
 
 _HISTORY_KEY = "grok_history"
 _SUGGESTIONS = (
-    "¿Qué llegó a producción en este periodo?",
+    "¿Qué indicadores están en rojo y qué propones?",
     "¿Dónde se está atascando el flujo?",
     "¿Qué PRs debería destrabar esta semana?",
     "¿Cómo va el ritmo frente al periodo anterior?",
@@ -28,11 +27,8 @@ def _assistant(ctx: DashboardContext) -> GrokAssistant:
     )
 
 
-def _context(ctx: DashboardContext, kpis: DeliveryKpis | None = None) -> str:
-    kpis = kpis or delivery_kpis(
-        ctx.dataset, ctx.period, now=ctx.now, stale_after_days=ctx.config.stale_after_days
-    )
-    return build_context(ctx.dataset, kpis, ctx.period, now=ctx.now)
+def _context(ctx: DashboardContext) -> str:
+    return build_context(ctx.dataset, ctx.indicators, ctx.period, now=ctx.now)
 
 
 def _stream_safely(assistant: GrokAssistant, question: str, **kwargs: object) -> str | None:
@@ -44,11 +40,11 @@ def _stream_safely(assistant: GrokAssistant, question: str, **kwargs: object) ->
         return None
 
 
-def executive_summary(ctx: DashboardContext, kpis: DeliveryKpis) -> None:
+def executive_summary(ctx: DashboardContext) -> None:
     """Botón del Resumen: un párrafo ejecutivo generado bajo demanda (cuesta tokens)."""
     if st.button("Resumen ejecutivo con Grok", icon=":material/auto_awesome:", type="secondary"):
         with st.container(border=True):
-            _stream_safely(_assistant(ctx), EXECUTIVE_SUMMARY_PROMPT, context=_context(ctx, kpis))
+            _stream_safely(_assistant(ctx), EXECUTIVE_SUMMARY_PROMPT, context=_context(ctx))
 
 
 def render(ctx: DashboardContext) -> None:

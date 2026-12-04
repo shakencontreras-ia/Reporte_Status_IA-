@@ -5,9 +5,18 @@ from __future__ import annotations
 import random
 from datetime import datetime, timedelta
 
-from goes_rd_dashboard.domain import PRState, PullRequest, Review
+from goes_rd_dashboard.domain import (
+    PRState,
+    PullRequest,
+    ReleaseTag,
+    Repository,
+    Review,
+    WorkflowRun,
+)
+from goes_rd_dashboard.sync import Snapshot
 
 DEMO_REPOSITORIES = ("demo-org/plataforma-asistentes", "demo-org/grafo-conocimiento")
+_DORMANT_REPOSITORY = "demo-org/prototipo-archivado"
 _PEOPLE = {
     "ana-dev": "Ana Rivas",
     "beto-dev": "Beto Mejía",
@@ -19,8 +28,56 @@ _PREFIXES = ("feat", "feat", "feat", "fix", "fix", "refactor", "docs", "chore", 
 _TOPICS = ("búsqueda", "ingesta", "evaluación", "autenticación", "reportes", "caché", "API")
 
 
+def generate_demo_snapshot(*, now: datetime, days: int = 180, seed: int = 7) -> Snapshot:
+    """Snapshot completo: repos (uno sin actividad), PRs, ejecuciones de CI y tags."""
+    rng = random.Random(seed)
+    prs = generate_demo_pull_requests(now=now, days=days, seed=seed)
+    runs = [
+        WorkflowRun(
+            repository=pr.repository,
+            run_id=index,
+            workflow="CI",
+            branch=pr.head_ref,
+            event="pull_request",
+            conclusion="success" if rng.random() > 0.12 else "failure",
+            created_at=pr.created_at + timedelta(minutes=5),
+            url=f"{pr.url}/checks",
+        )
+        for index, pr in enumerate(prs)
+        if pr.created_at > now - timedelta(days=90)
+    ]
+    tags = [
+        ReleaseTag(repository, f"v1.{index}.0", now - timedelta(days=days_ago))
+        for repository in DEMO_REPOSITORIES
+        for index, days_ago in enumerate(range(days, 0, -21))
+    ]
+    repositories = [
+        Repository(
+            name_with_owner=name,
+            owner="demo-org",
+            name=name.split("/")[1],
+            url=f"https://github.com/{name}",
+            description="Repositorio de demostración",
+            is_private=True,
+            is_archived=False,
+            is_fork=False,
+            pushed_at=now - timedelta(days=200 if name == _DORMANT_REPOSITORY else 1),
+            default_branch="main",
+            language="Python",
+        )
+        for name in (*DEMO_REPOSITORIES, _DORMANT_REPOSITORY)
+    ]
+    return Snapshot(
+        synced_at=now,
+        repositories={repo.name_with_owner: repo for repo in repositories},
+        pull_requests={pr.key: pr for pr in prs},
+        workflow_runs={run.key: run for run in runs},
+        tags={tag.key: tag for tag in tags},
+    )
+
+
 def generate_demo_pull_requests(
-    *, now: datetime, days: int = 210, seed: int = 7
+    *, now: datetime, days: int = 180, seed: int = 7
 ) -> list[PullRequest]:
     rng = random.Random(seed)
     prs: list[PullRequest] = []

@@ -65,6 +65,27 @@ def test_person_prefers_configured_name(classifier: PullRequestClassifier) -> No
     assert classifier.person(make_pr(author="ana", author_name=None)) == "ana"
 
 
+def test_roster_names_and_membership(classifier: PullRequestClassifier) -> None:
+    assert classifier.person(make_pr(author="beto-dev", author_name="otro")) == "Beto Mejía"
+    assert classifier.is_team_member("BETO-DEV")
+    assert not classifier.is_team_member("externo")
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        ("v1.0.0", True),
+        ("lenguaje-v2.1", True),
+        ("ruta-op-v1.7.3-congelada", True),
+        ("backup/pre-reconciliacion", False),
+        ("respaldo/2026-11-21/rama", False),
+        ("v3-entrega-handoff", False),
+    ],
+)
+def test_release_tags(classifier: PullRequestClassifier, tag: str, expected: bool) -> None:
+    assert classifier.is_release_tag(tag) is expected
+
+
 def test_ai_assisted_branch(classifier: PullRequestClassifier) -> None:
     assert classifier.classify(make_pr(head_ref="cursor/fix-1")).is_ai_assisted
     assert not classifier.classify(make_pr(head_ref="feat/fix-1")).is_ai_assisted

@@ -19,17 +19,13 @@ from openai.types.chat import (
     ChatCompletionUserMessageParam,
 )
 
+from goes_rd_dashboard.analytics.dataset import Dataset, open_pull_requests
+from goes_rd_dashboard.analytics.delivery import change_mix, flow_by_environment
+from goes_rd_dashboard.analytics.indicators import IndicatorResult, format_value
+from goes_rd_dashboard.analytics.period import Period
+from goes_rd_dashboard.analytics.portfolio import repository_portfolio
+from goes_rd_dashboard.analytics.team import team_scorecard
 from goes_rd_dashboard.domain import ChangeType, Environment, PRState
-from goes_rd_dashboard.metrics import (
-    Dataset,
-    DeliveryKpis,
-    Period,
-    change_mix,
-    flow_by_environment,
-    open_pull_requests,
-    repository_summary,
-    team_scorecard,
-)
 
 SYSTEM_PROMPT = """\
 Eres el analista de entrega del equipo de Investigación y Desarrollo del Gobierno de
@@ -99,14 +95,31 @@ _ENUM_COLUMNS: dict[str, type[Environment | ChangeType | PRState]] = {
     "state": PRState,
 }
 _HEADERS = {
-    "environment": "ambiente", "change_type": "tipo", "state": "estado",
-    "repository": "repositorio", "number": "PR", "title": "título", "person": "persona",
-    "merged": "integrados", "open": "abiertos", "production": "a_producción",
-    "median_cycle_hours": "ciclo_mediano_h", "contributors": "personas",
-    "reviews_given": "revisiones_dadas", "open_wip": "en_curso", "median_size": "líneas_mediana",
-    "fix_share": "fracción_correcciones", "ai_share": "fracción_con_agente_IA",
-    "active_weeks": "semanas_activas", "age_days": "días_abierto", "has_review": "revisado",
-}  # fmt: skip
+    "environment": "ambiente",
+    "change_type": "tipo",
+    "state": "estado",
+    "repository": "repositorio",
+    "number": "PR",
+    "title": "título",
+    "person": "persona",
+    "merged": "integrados",
+    "open": "abiertos",
+    "status": "estado_repo",
+    "median_cycle_hours": "ciclo_mediano_h",
+    "contributors": "personas",
+    "reviewed_share": "fracción_revisada",
+    "bus_factor": "factor_bus",
+    "ci_success": "éxito_ci",
+    "tags": "versiones",
+    "repositories": "repos",
+    "reviews_given": "revisiones_dadas",
+    "open_wip": "en_curso",
+    "median_size": "líneas_mediana",
+    "fix_share": "fracción_correcciones",
+    "ai_share": "fracción_con_agente_IA",
+    "age_days": "días_abierto",
+    "has_review": "revisado",
+}
 
 
 def _table(frame: pd.DataFrame, *, limit: int = 25) -> str:
@@ -117,59 +130,70 @@ def _table(frame: pd.DataFrame, *, limit: int = 25) -> str:
     for column, enum in _ENUM_COLUMNS.items():
         if column in readable.columns:
             readable[column] = [enum(value).label for value in readable[column]]
-    return readable.rename(columns=_HEADERS).to_markdown(index=False, floatfmt=".1f")
+    return readable.rename(columns=_HEADERS).to_markdown(index=False, floatfmt=".2f")
 
 
-def _hours_as_days(hours: float | None) -> str:
-    return "s/d" if hours is None else f"{hours / 24:.1f} días"
-
-
-def _percent(share: float | None) -> str:
-    return "s/d" if share is None else f"{share:.0%}"
+def _indicator_table(results: Sequence[IndicatorResult]) -> str:
+    rows = [
+        {
+            "indicador": result.indicator.name,
+            "dimensión": result.indicator.dimension.value,
+            "valor": format_value(result.value, result.indicator.unit),
+            "periodo_anterior": format_value(result.previous, result.indicator.unit),
+            "semáforo": result.status.label,
+            "definición": result.indicator.definition,
+        }
+        for result in results
+    ]
+    return pd.DataFrame(rows).to_markdown(index=False)
 
 
 def build_context(
     dataset: Dataset,
-    kpis: DeliveryKpis,
+    indicators: Sequence[IndicatorResult],
     period: Period,
     *,
     now: datetime,
     max_titles: int = 30,
 ) -> str:
     """Resumen en Markdown con todo lo que el asistente puede usar para responder."""
-    prs = dataset.pull_requests
-    production = prs[
-        period.mask(prs["merged_at"]) & prs["environment"].eq(Environment.PRODUCTION)
-    ].sort_values("merged_at", ascending=False)
     open_prs = open_pull_requests(dataset, now=now)
-
+    portfolio = repository_portfolio(dataset, period, now=now)
+    team = team_scorecard(dataset, period, now=now)
+    merged = dataset.merged_work(period).sort_values("merged_at", ascending=False)
     sections = [
-        f"Periodo: {period.start:%Y-%m-%d} a {period.end:%Y-%m-%d} ({period.days} días). "
-        f"Fecha de corte: {now:%Y-%m-%d}.",
-        "## KPIs (actual vs periodo anterior)",
-        f"- PRs integrados (sin bots ni promociones): {kpis.merged.current:.0f} "
-        f"vs {kpis.merged.previous:.0f}",
-        f"- Integraciones a producción: {kpis.production_merges.current:.0f} "
-        f"vs {kpis.production_merges.previous:.0f}",
-        f"- Tiempo de ciclo mediano: {_hours_as_days(kpis.median_cycle_hours.current)} "
-        f"vs {_hours_as_days(kpis.median_cycle_hours.previous)}",
-        "- Tiempo a primera revisión mediano: "
-        f"{_hours_as_days(kpis.median_first_review_hours.current)}",
-        "- PRs integrados con revisión de otra persona: "
-        f"{_percent(kpis.peer_review_share.current)} "
-        f"vs {_percent(kpis.peer_review_share.previous)}",
-        f"- PRs abiertos hoy: {kpis.open_now} (estancados: {kpis.stale_now})",
-        f"- Personas con PRs integrados: {kpis.contributors}",
-        "## Flujo por ambiente",
+        f"Periodo: {period.start:%Y-%m-%d} a {period.end:%Y-%m-%d} ({period.days} días), "
+        f"comparado con los {period.days} días anteriores. Fecha de corte: {now:%Y-%m-%d}.",
+        "## Indicadores (con meta y semáforo)",
+        _indicator_table(indicators),
+        "## Flujo por ambiente destino",
         _table(flow_by_environment(dataset, period)),
         "## Tipo de cambio integrado",
         _table(change_mix(dataset, period)),
         "## Repositorios",
-        _table(repository_summary(dataset, period, now=now).drop(columns="last_merge")),
+        _table(
+            portfolio[
+                [
+                    "repository",
+                    "status",
+                    "merged",
+                    "open",
+                    "median_cycle_hours",
+                    "reviewed_share",
+                    "contributors",
+                    "bus_factor",
+                    "ci_success",
+                    "tags",
+                ]
+            ],
+            limit=40,
+        ),
         "## Equipo (contexto de flujo, no evaluación)",
-        _table(team_scorecard(dataset, period, now=now).drop(columns="weeks_in_period")),
-        "## Integrado a producción (más reciente primero)",
-        _table(production[["repository", "number", "title", "person"]], limit=max_titles),
+        _table(team.drop(columns="weekly")),
+        "## Integrado recientemente",
+        _table(
+            merged[["repository", "number", "title", "person", "environment"]], limit=max_titles
+        ),
         "## PRs abiertos más antiguos",
         _table(
             open_prs[["repository", "number", "title", "person", "age_days", "has_review"]],

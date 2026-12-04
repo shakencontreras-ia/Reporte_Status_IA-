@@ -113,3 +113,47 @@ class PullRequest:
     @property
     def key(self) -> str:
         return f"{self.repository}#{self.number}"
+
+
+@dataclass(frozen=True, slots=True)
+class Repository:
+    name_with_owner: str
+    owner: str
+    name: str
+    url: str
+    description: str | None
+    is_private: bool
+    is_archived: bool
+    is_fork: bool
+    pushed_at: datetime | None
+    default_branch: str | None
+    language: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowRun:
+    """Una ejecución de GitHub Actions ya terminada."""
+
+    repository: str
+    run_id: int
+    workflow: str
+    branch: str | None
+    event: str
+    conclusion: str
+    created_at: datetime
+    url: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.repository}#{self.run_id}"
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseTag:
+    repository: str
+    name: str
+    date: datetime
+
+    @property
+    def key(self) -> str:
+        return f"{self.repository}@{self.name}"
