@@ -53,7 +53,7 @@ def _coverage(ctx: DashboardContext) -> None:
 
 
 def render(ctx: DashboardContext) -> None:
-    page_header("Equipo", f"Últimos {ctx.period.days} días")
+    page_header("Equipo", ctx.period_label)
     note(_READING_GUIDE)
 
     if ctx.config.team:
@@ -74,7 +74,7 @@ def render(ctx: DashboardContext) -> None:
         ),
         column_order=[
             "person",
-            "weekly",
+            "over_time",
             "merged",
             "repositories",
             "reviews_given",
@@ -88,7 +88,7 @@ def render(ctx: DashboardContext) -> None:
         column_config={
             "person": st.column_config.TextColumn("Persona", pinned=True),
             "merged": st.column_config.NumberColumn("Integrados", help="PRs propios integrados."),
-            "weekly": st.column_config.BarChartColumn("Por semana"),
+            "over_time": st.column_config.BarChartColumn(f"Por {ctx.period.granularity.label}"),
             "repositories": st.column_config.NumberColumn("Repos"),
             "reviewed_share": st.column_config.NumberColumn(
                 "Sus PRs revisados", format="%.0f%%", help="% de sus PRs que otra persona revisó."
@@ -110,9 +110,13 @@ def render(ctx: DashboardContext) -> None:
         width="stretch",
     )
 
-    section("Actividad semanal", "PRs integrados por persona y semana.")
+    unit = ctx.period.granularity.label
+    section(
+        "Actividad diaria" if unit == "día" else "Actividad semanal",
+        f"PRs integrados por persona y {unit}.",
+    )
     matrix = activity_matrix(ctx.dataset, ctx.period)
-    chart(charts.activity_heatmap(matrix), key="team-heatmap")
+    chart(charts.activity_heatmap(matrix, ctx.period.granularity), key="team-heatmap")
 
     section("Detalle por persona")
     person = st.selectbox("Persona", options=card["person"].tolist(), label_visibility="collapsed")
@@ -123,8 +127,11 @@ def render(ctx: DashboardContext) -> None:
     tiles[2].metric("Tiempo de ciclo", format_duration(row["median_cycle_hours"]), border=True)
     tiles[3].metric("En curso", f"{row['open_wip']}", border=True)
 
-    weekly = matrix.loc[person] if person in matrix.index else matrix.sum() * 0
-    chart(charts.person_weekly_chart(weekly), key="team-person-weekly")
+    activity = matrix.loc[person] if person in matrix.index else matrix.sum() * 0
+    chart(
+        charts.person_activity_chart(activity, ctx.period.granularity),
+        key="team-person-activity",
+    )
 
     open_prs = open_pull_requests(ctx.dataset, now=ctx.now)
     mine = open_prs[open_prs["person"].eq(person) & open_prs["state"].eq(PRState.OPEN)]

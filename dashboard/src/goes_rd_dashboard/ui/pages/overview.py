@@ -7,7 +7,7 @@ from collections import Counter
 import streamlit as st
 
 from goes_rd_dashboard.analytics import Status, open_pull_requests
-from goes_rd_dashboard.analytics.delivery import flow_by_environment, weekly_merges
+from goes_rd_dashboard.analytics.delivery import flow_by_environment, merges_over_time
 from goes_rd_dashboard.ui import charts, navigation
 from goes_rd_dashboard.ui.components import (
     chart,
@@ -44,8 +44,7 @@ def _health_line(ctx: DashboardContext) -> None:
 def render(ctx: DashboardContext) -> None:
     page_header(
         "Resumen de entrega",
-        f"Últimos {ctx.period.days} días · comparado con los {ctx.period.days} anteriores · "
-        f"{ctx.dataset.repositories.shape[0]} repositorios · tendencias de 28 días móviles",
+        f"{ctx.period_subtitle} · {ctx.dataset.repositories.shape[0]} repositorios",
     )
     if ctx.dataset.is_empty:
         empty_state("No hay pull requests en los repositorios seleccionados.")
@@ -56,9 +55,17 @@ def render(ctx: DashboardContext) -> None:
 
     trend, flow = st.columns([3, 2], gap="large")
     with trend:
-        section("Ritmo semanal", "PRs integrados por semana, según el ambiente destino.")
-        weekly = weekly_merges(ctx.dataset, ctx.period)
-        chart(charts.weekly_merges_chart(weekly), data=weekly, key="overview-weekly")
+        unit = ctx.period.granularity.label
+        section(
+            "Ritmo diario" if unit == "día" else "Ritmo semanal",
+            f"PRs integrados por {unit}, según el ambiente destino.",
+        )
+        merges = merges_over_time(ctx.dataset, ctx.period)
+        chart(
+            charts.merges_chart(merges, ctx.period.granularity),
+            data=merges,
+            key="overview-merges",
+        )
     with flow:
         section("Flujo por ambiente", "PRs integrados en el periodo, por destino.")
         chart(charts.flow_chart(flow_by_environment(ctx.dataset, ctx.period)), key="overview-flow")

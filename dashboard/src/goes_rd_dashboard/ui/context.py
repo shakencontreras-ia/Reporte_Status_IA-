@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import streamlit as st
@@ -15,8 +15,15 @@ from goes_rd_dashboard.github_client import GitHubClient
 from goes_rd_dashboard.settings import DashboardConfig, Settings
 from goes_rd_dashboard.sync import SnapshotStore, synchronize
 
-PERIOD_OPTIONS = {"14 días": 14, "30 días": 30, "90 días": 90}
-_DEFAULT_PERIOD = "30 días"
+# Periodos predefinidos: (días hacia atrás desde ahora, cómo se nombra el periodo).
+PRESETS: dict[str, tuple[int, str]] = {
+    "Día": (1, "Últimas 24 horas"),
+    "Semana": (7, "Últimos 7 días"),
+    "Quincena": (15, "Últimos 15 días"),
+    "Mes": (30, "Últimos 30 días"),
+}
+CUSTOM = "Rango"
+_DEFAULT_PERIOD = "Mes"
 _CACHE_TTL_SECONDS = 15 * 60
 _SNAPSHOT_FILE = "snapshot.json.gz"
 
@@ -37,9 +44,15 @@ class DashboardContext:
     config: DashboardConfig
     dataset: Dataset
     period: Period
+    period_label: str
     now: datetime
     is_demo: bool
     indicators: tuple[IndicatorResult, ...]
+
+    @property
+    def period_subtitle(self) -> str:
+        """Encabezado estándar de las páginas: qué periodo y contra qué se compara."""
+        return f"{self.period_label} · comparado con el periodo anterior de igual duración"
 
     def indicator(self, key: str) -> IndicatorResult:
         return next(result for result in self.indicators if result.indicator.key == key)
@@ -67,6 +80,44 @@ def load_data(settings: Settings, config: DashboardConfig) -> LoadedData:
     return _load(config.model_dump_json(), settings.uses_demo_data, str(settings.cache_dir), token)
 
 
+def _period_picker(*, now: datetime, lookback_days: int) -> tuple[Period, str]:
+    """Periodos predefinidos o un rango de fechas libre dentro de la ventana sincronizada."""
+    choice = (
+        st.segmented_control(
+            "Periodo", options=[*PRESETS, CUSTOM], default=_DEFAULT_PERIOD, key="period"
+        )
+        or _DEFAULT_PERIOD
+    )
+    if choice != CUSTOM:
+        days, label = PRESETS[choice]
+        return Period.last_days(days, now=now), label
+
+    local_now = now.astimezone()
+    today = local_now.date()
+    earliest = (local_now - timedelta(days=lookback_days)).date()
+    picked = st.date_input(
+        "Rango de fechas",
+        value=(today - timedelta(days=29), today),
+        min_value=earliest,
+        max_value=today,
+        format="DD/MM/YYYY",
+        help=f"Hasta {lookback_days} días atrás (la historia que se sincroniza).",
+        key="period_range",
+    )
+    # Mientras se elige el segundo extremo, Streamlit entrega una sola fecha.
+    chosen = [d for d in (picked if isinstance(picked, tuple) else (picked,)) if d]
+    first = chosen[0] if chosen else today
+    last = chosen[-1] if chosen else today
+    period = Period.from_dates(first, last, now=now, tz=local_now.tzinfo or UTC)
+    label = f"{first:%d/%m/%Y}" if first == last else f"Del {first:%d/%m/%Y} al {last:%d/%m/%Y}"
+    if period.previous().start < now - timedelta(days=lookback_days):
+        st.caption(
+            ":material/info: El periodo anterior sale de la historia sincronizada: "
+            "la comparación es parcial."
+        )
+    return period, label
+
+
 def _short_name(repository: str) -> str:
     return repository.split("/", 1)[1]
 
@@ -77,11 +128,8 @@ def sidebar_filters(settings: Settings, config: DashboardConfig) -> DashboardCon
     owners = sorted({repo.split("/", 1)[0] for repo in repositories})
 
     with st.sidebar:
-        period_label = (
-            st.segmented_control(
-                "Periodo", options=list(PERIOD_OPTIONS), default=_DEFAULT_PERIOD, key="period"
-            )
-            or _DEFAULT_PERIOD
+        period, period_label = _period_picker(
+            now=data.synced_at, lookback_days=config.lookback_days
         )
         team_only = bool(config.team) and st.toggle(
             "Solo equipo",
@@ -124,12 +172,12 @@ def sidebar_filters(settings: Settings, config: DashboardConfig) -> DashboardCon
     dataset = data.dataset.for_repositories(selected)
     if team_only:
         dataset = dataset.team_only()
-    period = Period.last_days(PERIOD_OPTIONS[period_label], now=data.synced_at)
     return DashboardContext(
         settings=settings,
         config=config,
         dataset=dataset,
         period=period,
+        period_label=period_label,
         now=data.synced_at,
         is_demo=data.is_demo,
         indicators=tuple(evaluate(dataset, period, config)),

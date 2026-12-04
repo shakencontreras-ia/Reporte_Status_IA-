@@ -39,8 +39,7 @@ def _methodology(results: tuple[IndicatorResult, ...]) -> pd.DataFrame:
 def render(ctx: DashboardContext) -> None:
     page_header(
         "Indicadores",
-        f"Últimos {ctx.period.days} días · tendencias en ventanas móviles "
-        f"de {TREND_WINDOW_DAYS} días",
+        f"{ctx.period_subtitle} · tendencias en ventanas móviles de {TREND_WINDOW_DAYS} días",
     )
     note(
         "Cada indicador muestra su estado frente a la meta, el cambio contra el periodo anterior "

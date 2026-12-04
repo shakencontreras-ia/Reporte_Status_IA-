@@ -50,7 +50,7 @@ def executive_summary(ctx: DashboardContext) -> None:
 def render(ctx: DashboardContext) -> None:
     page_header(
         "Asistente",
-        f"Grok · {ctx.settings.grok_model} · datos de los últimos {ctx.period.days} días",
+        f"Grok · {ctx.settings.grok_model} · {ctx.period_label}",
     )
     if not ctx.settings.grok_enabled:
         st.info(

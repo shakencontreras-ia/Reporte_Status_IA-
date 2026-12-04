@@ -162,8 +162,9 @@ def build_context(
     team = team_scorecard(dataset, period, now=now)
     merged = dataset.merged_work(period).sort_values("merged_at", ascending=False)
     sections = [
-        f"Periodo: {period.start:%Y-%m-%d} a {period.end:%Y-%m-%d} ({period.days} días), "
-        f"comparado con los {period.days} días anteriores. Fecha de corte: {now:%Y-%m-%d}.",
+        f"Periodo: {period.start:%Y-%m-%d %H:%M} a {period.end:%Y-%m-%d %H:%M} UTC "
+        f"({period.days} días), comparado con el periodo inmediatamente anterior de igual "
+        f"duración. Fecha de corte: {now:%Y-%m-%d}.",
         "## Indicadores (con meta y semáforo)",
         _indicator_table(indicators),
         "## Flujo por ambiente destino",
@@ -189,7 +190,7 @@ def build_context(
             limit=40,
         ),
         "## Equipo (contexto de flujo, no evaluación)",
-        _table(team.drop(columns="weekly")),
+        _table(team.drop(columns="over_time")),
         "## Integrado recientemente",
         _table(
             merged[["repository", "number", "title", "person", "environment"]], limit=max_titles

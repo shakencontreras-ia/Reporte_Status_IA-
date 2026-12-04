@@ -5,6 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import plotly.graph_objects as go
 
+from goes_rd_dashboard.analytics.period import Granularity
 from goes_rd_dashboard.domain import PIPELINE_ORDER, ChangeType, Environment
 from goes_rd_dashboard.ui.theme import ACCENT, ENVIRONMENT_COLORS, INK_MUTED, SEQUENTIAL, SURFACE
 
@@ -16,24 +17,28 @@ def _finish(figure: go.Figure, *, height: int) -> go.Figure:
     return figure
 
 
-def weekly_merges_chart(weekly: pd.DataFrame) -> go.Figure:
-    """Barras apiladas por semana: de abajo (rama de trabajo) hacia arriba (producción)."""
+def _bucket_hover(granularity: Granularity) -> str:
+    return "%{x|%d %b}" if granularity is Granularity.DAY else "Semana del %{x|%d %b}"
+
+
+def merges_chart(merges: pd.DataFrame, granularity: Granularity) -> go.Figure:
+    """Barras apiladas por día o semana: de abajo (rama de trabajo) a arriba (producción)."""
     figure = go.Figure()
     for environment in PIPELINE_ORDER:
-        rows = weekly[weekly["environment"].eq(environment)]
+        rows = merges[merges["environment"].eq(environment)]
         if rows.empty:
             continue
         figure.add_bar(
-            x=rows["week"],
+            x=rows["bucket"],
             y=rows["merged"],
             name=environment.label,
             marker={"color": ENVIRONMENT_COLORS[environment], "line": _GAP, "cornerradius": 3},
-            hovertemplate="Semana del %{x|%d %b}<br>%{y} PRs<extra>"
+            hovertemplate=f"{_bucket_hover(granularity)}<br>%{{y}} PRs<extra>"
             + environment.label
             + "</extra>",
         )
     figure.update_layout(barmode="stack", legend={"traceorder": "reversed"}, hovermode="x")
-    figure.update_xaxes(tickformat="%d %b", dtick=7 * 24 * 3600 * 1000 * 2)
+    figure.update_xaxes(tickformat="%d %b")
     figure.update_yaxes(title_text="PRs integrados")
     return _finish(figure, height=320)
 
@@ -96,8 +101,8 @@ def change_mix_chart(mix: pd.DataFrame) -> go.Figure:
     return ranked_bars(labels, mix["merged"].tolist(), unit="PRs", height=40 + 30 * len(mix))
 
 
-def activity_heatmap(matrix: pd.DataFrame) -> go.Figure:
-    """Persona por semana, una sola tonalidad: más oscuro = más PRs integrados."""
+def activity_heatmap(matrix: pd.DataFrame, granularity: Granularity) -> go.Figure:
+    """Persona por día o semana, una sola tonalidad: más oscuro = más PRs integrados."""
     figure = go.Figure(
         go.Heatmap(
             z=matrix.to_numpy(),
@@ -108,7 +113,7 @@ def activity_heatmap(matrix: pd.DataFrame) -> go.Figure:
             ygap=2,
             showscale=True,
             colorbar={"thickness": 8, "outlinewidth": 0, "tickfont": {"color": INK_MUTED}},
-            hovertemplate="%{y}<br>Semana del %{x|%d %b}: %{z} PRs<extra></extra>",
+            hovertemplate=f"%{{y}}<br>{_bucket_hover(granularity)}: %{{z}} PRs<extra></extra>",
         )
     )
     figure.update_xaxes(showgrid=False, showline=False, tickformat="%d %b")
@@ -116,13 +121,13 @@ def activity_heatmap(matrix: pd.DataFrame) -> go.Figure:
     return _finish(figure, height=max(220, 34 * len(matrix) + 60))
 
 
-def person_weekly_chart(weekly: pd.Series) -> go.Figure:
+def person_activity_chart(activity: pd.Series, granularity: Granularity) -> go.Figure:
     figure = go.Figure(
         go.Bar(
-            x=weekly.index,
-            y=weekly.to_numpy(),
+            x=activity.index,
+            y=activity.to_numpy(),
             marker={"color": ACCENT, "line": _GAP, "cornerradius": 3},
-            hovertemplate="Semana del %{x|%d %b}: %{y} PRs<extra></extra>",
+            hovertemplate=f"{_bucket_hover(granularity)}: %{{y}} PRs<extra></extra>",
         )
     )
     figure.update_xaxes(tickformat="%d %b")

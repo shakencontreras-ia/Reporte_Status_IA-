@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 
 from goes_rd_dashboard.analytics.dataset import Dataset, open_pull_requests
-from goes_rd_dashboard.analytics.period import Period, week_range, week_start
+from goes_rd_dashboard.analytics.period import Period, bucket_start
 
 ACTIVE = "Activo"
 PUSH_WITHOUT_PR = "Cambios sin PR"
@@ -62,16 +62,16 @@ def repository_portfolio(dataset: Dataset, period: Period, *, now: datetime) -> 
     portfolio.loc[pushed_recently, "status"] = PUSH_WITHOUT_PR
     portfolio.loc[has_pr_activity, "status"] = ACTIVE
 
-    weeks = week_range(period)
-    weekly = (
-        merged.assign(week=week_start(merged["merged_at"]))
+    buckets = period.buckets()
+    over_time = (
+        merged.assign(bucket=bucket_start(merged["merged_at"], period.granularity))
         .pivot_table(
-            index="repository", columns="week", values="key", aggfunc="count", fill_value=0
+            index="repository", columns="bucket", values="key", aggfunc="count", fill_value=0
         )
-        .reindex(columns=weeks, fill_value=0)
+        .reindex(columns=buckets, fill_value=0)
     )
-    portfolio["weekly"] = [
-        weekly.loc[repo].tolist() if repo in weekly.index else [0] * len(weeks)
+    portfolio["over_time"] = [
+        over_time.loc[repo].tolist() if repo in over_time.index else [0] * len(buckets)
         for repo in portfolio.index
     ]
     order = {ACTIVE: 0, PUSH_WITHOUT_PR: 1, DORMANT: 2}

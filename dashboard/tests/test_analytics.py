@@ -1,12 +1,17 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta, timezone
 
 import pandas as pd
 import pytest
 
 from goes_rd_dashboard.analytics import Dataset, Period
-from goes_rd_dashboard.analytics.delivery import ci_by_workflow, flow_by_environment
+from goes_rd_dashboard.analytics.delivery import (
+    ci_by_workflow,
+    flow_by_environment,
+    merges_over_time,
+)
+from goes_rd_dashboard.analytics.period import Granularity
 from goes_rd_dashboard.analytics.portfolio import (
     ACTIVE,
     DORMANT,
@@ -81,7 +86,7 @@ def test_team_scorecard(dataset: Dataset) -> None:
     assert card.loc["Ana Rivas", "open_wip"] == 1
     assert card.loc["Beto Mejía", "reviews_given"] == 1
     assert card.loc["Beto Mejía", "fix_share"] == 1.0
-    assert sum(card.loc["Ana Rivas", "weekly"]) == 1
+    assert sum(card.loc["Ana Rivas", "over_time"]) == 1
     assert "dependabot" not in card.index
 
 
@@ -142,3 +147,32 @@ def test_trailing_windows_end_weekly() -> None:
     assert windows[-1].end == PERIOD.end
     assert windows[0].end == PERIOD.end - timedelta(weeks=2)
     assert all(window.days == 28 for window in windows)
+
+
+def test_from_dates_uses_whole_local_days_and_stops_at_now() -> None:
+    el_salvador = timezone(timedelta(hours=-6))
+    period = Period.from_dates(date(2026, 11, 1), date(2026, 11, 15), now=NOW, tz=el_salvador)
+    assert period.start.isoformat() == "2026-11-01T06:00:00+00:00"
+    assert period.end.isoformat() == "2026-11-16T06:00:00+00:00"
+    assert period.days == 15
+
+    today = Period.from_dates(date(2026, 12, 4), date(2026, 12, 4), now=NOW, tz=el_salvador)
+    assert today.end == NOW  # no se extiende al futuro
+    assert today.days == 1
+
+
+@pytest.mark.parametrize(
+    ("days", "granularity", "buckets"),
+    [(1, Granularity.DAY, 2), (15, Granularity.DAY, 16), (30, Granularity.WEEK, 5)],
+)
+def test_granularity_and_buckets(days: int, granularity: Granularity, buckets: int) -> None:
+    period = Period.last_days(days, now=NOW)
+    assert period.granularity is granularity
+    assert len(period.buckets()) == buckets
+
+
+def test_merges_over_time_by_day(dataset: Dataset) -> None:
+    week = Period.last_days(7, now=NOW)
+    merges = merges_over_time(dataset, week)
+    assert merges["bucket"].dt.normalize().eq(merges["bucket"]).all()  # cubetas diarias
+    assert merges["merged"].sum() == 5  # 3 de trabajo + 2 promociones (bots fuera)

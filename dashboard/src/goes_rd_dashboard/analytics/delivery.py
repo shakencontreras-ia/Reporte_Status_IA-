@@ -5,17 +5,17 @@ from __future__ import annotations
 import pandas as pd
 
 from goes_rd_dashboard.analytics.dataset import Dataset
-from goes_rd_dashboard.analytics.period import Period, week_start
+from goes_rd_dashboard.analytics.period import Period, bucket_start
 from goes_rd_dashboard.domain import Environment, PRState
 
 
-def weekly_merges(dataset: Dataset, period: Period) -> pd.DataFrame:
-    """PRs integrados por semana y ambiente destino (incluye promociones: es flujo)."""
+def merges_over_time(dataset: Dataset, period: Period) -> pd.DataFrame:
+    """PRs integrados por día o semana y ambiente destino (incluye promociones: es flujo)."""
     prs = dataset.pull_requests
     merged = prs[~prs["is_bot"] & period.mask(prs["merged_at"])]
     return (
-        merged.assign(week=week_start(merged["merged_at"]))
-        .groupby(["week", "environment"], observed=True)
+        merged.assign(bucket=bucket_start(merged["merged_at"], period.granularity))
+        .groupby(["bucket", "environment"], observed=True)
         .size()
         .rename("merged")
         .reset_index()

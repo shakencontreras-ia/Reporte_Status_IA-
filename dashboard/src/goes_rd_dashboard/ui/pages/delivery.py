@@ -13,7 +13,7 @@ from goes_rd_dashboard.ui.tables import pull_request_table
 
 
 def render(ctx: DashboardContext) -> None:
-    page_header("Entregas", f"PRs integrados o abiertos en los últimos {ctx.period.days} días")
+    page_header("Entregas", f"{ctx.period_label} · PRs integrados o abiertos")
     if ctx.dataset.is_empty:
         empty_state("No hay pull requests en los repositorios seleccionados.")
         return

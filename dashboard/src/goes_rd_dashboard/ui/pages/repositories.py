@@ -69,7 +69,7 @@ def render(ctx: DashboardContext) -> None:
             "url",
             "owner",
             "status",
-            "weekly",
+            "over_time",
             "merged",
             "open",
             "median_cycle_days",
@@ -86,8 +86,9 @@ def render(ctx: DashboardContext) -> None:
             ),
             "owner": st.column_config.TextColumn("Dueño"),
             "status": st.column_config.TextColumn("Estado"),
-            "weekly": st.column_config.BarChartColumn(
-                "Integrados por semana", help="PRs integrados por semana en el periodo."
+            "over_time": st.column_config.BarChartColumn(
+                f"Integrados por {ctx.period.granularity.label}",
+                help="PRs integrados en el periodo, por día (≤15 días) o por semana.",
             ),
             "merged": st.column_config.NumberColumn("Integrados"),
             "open": st.column_config.NumberColumn("Abiertos"),

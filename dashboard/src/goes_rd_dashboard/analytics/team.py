@@ -8,18 +8,18 @@ from datetime import datetime
 import pandas as pd
 
 from goes_rd_dashboard.analytics.dataset import Dataset, open_pull_requests
-from goes_rd_dashboard.analytics.period import Period, week_range, week_start
+from goes_rd_dashboard.analytics.period import Period, bucket_start
 from goes_rd_dashboard.domain import ChangeType
 from goes_rd_dashboard.settings import TeamMember
 
 
 def activity_matrix(dataset: Dataset, period: Period) -> pd.DataFrame:
-    """Persona por semana con PRs integrados (sin promociones ni bots)."""
+    """Persona por día o semana con PRs integrados (sin promociones ni bots)."""
     merged = dataset.merged_work(period)
-    matrix = merged.assign(week=week_start(merged["merged_at"])).pivot_table(
-        index="person", columns="week", values="key", aggfunc="count", fill_value=0
-    )
-    matrix = matrix.reindex(columns=week_range(period), fill_value=0)
+    matrix = merged.assign(
+        bucket=bucket_start(merged["merged_at"], period.granularity)
+    ).pivot_table(index="person", columns="bucket", values="key", aggfunc="count", fill_value=0)
+    matrix = matrix.reindex(columns=period.buckets(), fill_value=0)
     return matrix.loc[matrix.sum(axis=1).sort_values(ascending=False).index]
 
 
@@ -49,9 +49,9 @@ def team_scorecard(dataset: Dataset, period: Period, *, now: datetime) -> pd.Dat
     counts = ["merged", "repositories", "reviews_given", "open_wip"]
     card[counts] = card[counts].fillna(0).astype(int)
 
-    weekly = activity_matrix(dataset, period)
-    card["weekly"] = [
-        weekly.loc[person].tolist() if person in weekly.index else [0] * weekly.shape[1]
+    activity = activity_matrix(dataset, period)
+    card["over_time"] = [
+        activity.loc[person].tolist() if person in activity.index else [0] * activity.shape[1]
         for person in card.index
     ]
     return card.sort_values("merged", ascending=False).rename_axis("person").reset_index()
